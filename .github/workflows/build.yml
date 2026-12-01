@@ -136,8 +136,9 @@ jobs:
                   goto cleanup;
               }
 
-              sceHttpSetConnectTimeOut(tmpl, 15000000);
-              sceHttpSetRecvTimeOut(tmpl, 15000000);
+              sceHttpSetConnectTimeOut(
+                  tmpl, 15000000
+              );
 
               conn = sceHttpCreateConnectionWithURL(
                   tmpl, URL, 0
@@ -166,7 +167,9 @@ jobs:
                   goto cleanup;
               }
 
-              result = sceHttpGetStatusCode(req, &code);
+              result = sceHttpGetStatusCode(
+                  req, &code
+              );
 
               if (result < 0 || code != 200) {
                   failure = result < 0 ? result : code;
@@ -252,7 +255,7 @@ jobs:
                   sceHttpTerm(http);
 
               if (ssl >= 0)
-                  sceSslTerm(ssl);
+                  sceSslTerm();
 
               if (pool >= 0)
                   sceNetPoolDestroy(pool);

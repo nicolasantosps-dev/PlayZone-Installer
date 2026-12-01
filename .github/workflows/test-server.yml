@@ -10,15 +10,11 @@ jobs:
     steps:
       - name: Verify file
         run: |
-          curl -fL --max-time 300 https://fsn1-speed.hetzner.com/100MB.bin -o test.bin
-          python3 - <<'PY'
-          h = 2166136261
-          size = 0
-          with open("test.bin", "rb") as f:
-              while chunk := f.read(65536):
-                  size += len(chunk)
-                  for b in chunk:
-                      h = ((h ^ b) * 16777619) & 0xffffffff
-          print("SIZE:", size)
-          print("HASH:", hex(h))
-          PY
+          curl -fL --max-time 900 https://fsn1-speed.hetzner.com/1GB.bin -o test.bin
+          cat > hash.c <<'C'
+          #include <stdio.h>
+          #include <stdint.h>
+          int main(void){unsigned char b[65536];uint32_t h=2166136261u;unsigned long long size=0;size_t n;FILE *f=fopen("test.bin","rb");if(!f)return 1;while((n=fread(b,1,sizeof b,f))){size+=n;for(size_t i=0;i<n;i++)h=(h^b[i])*16777619u;}if(ferror(f))return 2;printf("SIZE: %llu\nHASH: 0x%08x\n",size,h);return fclose(f)!=0;}
+          C
+          cc -O2 hash.c -o hash
+          ./hash

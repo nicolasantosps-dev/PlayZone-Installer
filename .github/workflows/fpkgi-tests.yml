@@ -1,0 +1,20 @@
+name: FPKGi+ compatibility tests
+on:
+  push:
+    branches: [v0.7-fpkgi-integration]
+    paths: ['.github/workflows/fpkgi-tests.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  upstream-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout upstream GPL source
+        uses: actions/checkout@v4
+        with:
+          repository: jw-notes/FPKGiPLUS-PS4
+          ref: 08811eb068791f0d0e1d5e827c435eb2d3739b96
+          persist-credentials: false
+      - name: Run upstream host tests
+        run: make -j2 tests

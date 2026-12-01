@@ -130,7 +130,11 @@ jobs:
            else if(!strncmp(q,"POST /pair ",11)){
             if(pad<0){reply(c,"503 Service Unavailable","{\"status\":\"controller_unavailable\"}");return;}
             OrbisPadData p={}; if(scePadReadState(pad,&p)<0 || !(p.buttons & 0x4000)){reply(c,"403 Forbidden","{\"status\":\"hold_cross\"}");return;}
-            snprintf(TOKEN,sizeof(TOKEN),"%08x%08x%08x%08x",arc4random(),arc4random(),arc4random(),arc4random());
+            unsigned char randomBytes[16]; FILE* rng=fopen("/dev/urandom","rb");
+            if(!rng){reply(c,"503 Service Unavailable","{\"status\":\"random_unavailable\"}");return;}
+            size_t got=fread(randomBytes,1,sizeof(randomBytes),rng);fclose(rng);
+            if(got!=sizeof(randomBytes)){reply(c,"503 Service Unavailable","{\"status\":\"random_unavailable\"}");return;}
+            for(size_t i=0;i<sizeof(randomBytes);i++)snprintf(TOKEN+i*2,3,"%02x",(unsigned)randomBytes[i]);
             char body[128];snprintf(body,sizeof(body),"{\"status\":\"success\",\"token\":\"%s\"}",TOKEN);reply(c,"200 OK",body);
            }
            else if(!authorized(q))reply(c,"401 Unauthorized","{\"status\":\"unauthorized\"}");

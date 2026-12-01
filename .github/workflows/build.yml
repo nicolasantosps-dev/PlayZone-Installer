@@ -65,6 +65,7 @@ jobs:
           static void selectFile(int id){
            active=id;
            if(id==1){URL="https://playzonestore.pages.dev/test.txt";PART="/data/playzone/test.txt.part";DEST="/data/playzone/test.txt";EXPECTED=42;HASH=0xbd98875du;}
+           else if(id==4){URL="https://fsn1-speed.hetzner.com/1GB.bin";PART="/data/playzone/test-1gb.bin.part";DEST="/data/playzone/test-1gb.bin";EXPECTED=1073741824;HASH=0x00261444u;}
            else if(id==3){URL="https://fsn1-speed.hetzner.com/100MB.bin";PART="/data/playzone/test-100mb.bin.part";DEST="/data/playzone/test-100mb.bin";EXPECTED=104857600;HASH=0x0c1b0357u;}
            else{URL="https://playzonestore.pages.dev/test-8mb.bin";PART="/data/playzone/test-8mb.bin.part";DEST="/data/playzone/test-8mb.bin";EXPECTED=8388608;HASH=0xcf457977u;}
            state="downloading";downloaded=0;speed=0;errorCode=0;paused=false;cancelled=false;
@@ -77,7 +78,7 @@ jobs:
           static void* worker(void*){
            int pool=-1,ssl=-1,http=-1,tmpl=-1,conn=-1,req=-1,code=0,r=0,err=0;
            size_t bytes=0,total=0; uint32_t hash=2166136261u; FILE* f=NULL;
-           unsigned char buf[16384]; double start=now(); size_t offset=0; int attempts=0; bool retryable=false; struct stat st={}; char range[80];
+           static unsigned char buf[65536]; double start=now(); size_t offset=0; int attempts=0; bool retryable=false; struct stat st={}; char range[80];
            mkdir("/data/playzone",0777);
            retry:
            pool=ssl=http=tmpl=conn=req=-1; code=r=err=0; total=0; f=NULL; retryable=true;
@@ -151,14 +152,14 @@ jobs:
             char body[128];snprintf(body,sizeof(body),"{\"status\":\"success\",\"token\":\"%s\"}",TOKEN);reply(c,"200 OK",body);
            }
            else if(!authorized(q))reply(c,"401 Unauthorized","{\"status\":\"unauthorized\"}");
-           else if(!strncmp(q,"POST /download?file=test.txt ",strlen("POST /download?file=test.txt "))||!strncmp(q,"POST /download?file=test-8mb.bin ",strlen("POST /download?file=test-8mb.bin "))||!strncmp(q,"POST /download?file=test-100mb.bin ",strlen("POST /download?file=test-100mb.bin "))){
-            int id=strstr(q,"POST /download?file=test.txt ")==q?1:(strstr(q,"POST /download?file=test-100mb.bin ")==q?3:2);
+           else if(!strncmp(q,"POST /download?file=test.txt ",strlen("POST /download?file=test.txt "))||!strncmp(q,"POST /download?file=test-8mb.bin ",strlen("POST /download?file=test-8mb.bin "))||!strncmp(q,"POST /download?file=test-1gb.bin ",strlen("POST /download?file=test-1gb.bin "))||!strncmp(q,"POST /download?file=test-100mb.bin ",strlen("POST /download?file=test-100mb.bin "))){
+            int id=strstr(q,"POST /download?file=test-1gb.bin ")==q?4:strstr(q,"POST /download?file=test.txt ")==q?1:(strstr(q,"POST /download?file=test-100mb.bin ")==q?3:2);
             pthread_mutex_lock(&lock);
             if(active){if(count==8){pthread_mutex_unlock(&lock);reply(c,"409 Conflict","{\"status\":\"queue_full\"}");return;}queue[count++]=id;pthread_mutex_unlock(&lock);reply(c,"202 Accepted","{\"status\":\"queued\"}");return;}
             selectFile(id);int r=launch();pthread_mutex_unlock(&lock);reply(c,r?"500 Internal Server Error":"200 OK",r?"{\"status\":\"error\"}":"{\"status\":\"success\",\"download_started\":true}");
            }else if(!strncmp(q,"POST /pause ",12)||!strncmp(q,"POST /resume ",13)||!strncmp(q,"POST /cancel ",13)){
             pthread_mutex_lock(&lock);bool ok=active!=0&&!cancelled;if(ok){if(!strncmp(q,"POST /cancel ",13)){cancelled=true;paused=false;state="cancelling";}else{paused=!strncmp(q,"POST /pause ",12);state=paused?"paused":"downloading";}}pthread_mutex_unlock(&lock);reply(c,ok?"200 OK":"409 Conflict",ok?"{\"status\":\"success\"}":"{\"status\":\"idle\"}");
-           }else if(!strncmp(q,"GET /catalog ",13))reply(c,"200 OK","{\"files\":[\"test.txt\",\"test-8mb.bin\",\"test-100mb.bin\"]}");
+           }else if(!strncmp(q,"GET /catalog ",13))reply(c,"200 OK","{\"files\":[\"test.txt\",\"test-8mb.bin\",\"test-100mb.bin\",\"test-1gb.bin\"]}");
            else if(!strncmp(q,"GET /storage ",13)){
             struct statvfs v={};char body[256];if(statvfs("/data",&v)==0){snprintf(body,sizeof(body),"{\"free\":%llu,\"total\":%llu}",(unsigned long long)v.f_bavail*v.f_frsize,(unsigned long long)v.f_blocks*v.f_frsize);reply(c,"200 OK",body);}else reply(c,"500 Internal Server Error","{\"status\":\"error\"}");
            }else if(!strncmp(q,"GET /queue ",11)){

@@ -1,54 +1,42 @@
-
 name: Build PlayZone Installer
-
 on:
   push:
     branches: [main]
   workflow_dispatch:
-
 jobs:
   build:
     runs-on: ubuntu-22.04
-
     steps:
       - uses: actions/checkout@v4
-
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld make wget
-
       - name: Download OpenOrbis
         run: |
           wget https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz -O toolchain.tar.gz
           mkdir -p toolchain
           tar -xzf toolchain.tar.gz -C toolchain
-
       - name: Build PlayZone
         run: |
           FSELF=$(find "$PWD/toolchain" -name create-fself -type f | head -n 1)
           test -n "$FSELF"
-
           export OO_PS4_TOOLCHAIN=$(dirname "$(dirname "$(dirname "$FSELF")")")
           chmod +x "$OO_PS4_TOOLCHAIN"/bin/linux/*
-
           ROOT="$PWD"
-
           cd "$OO_PS4_TOOLCHAIN/samples/hello_world"
-
           sed -i 's/^TITLE .*:=.*/TITLE := PlayZone Installer/' Makefile
           sed -i 's/BREW00083/PZIN00001/g' Makefile
           sed -i 's/HELLOWORLD000000/PLAYZONEINST0001/g' Makefile
           sed -i '/^LIBS/s/$/ -lSceNet -lSceSysmodule -lSceHttp -lSceSsl/' Makefile
-
           cp "$ROOT/icon0.png" sce_sys/icon0.png
-
           cat > hello_world/main.cpp <<'CPP'
           #include <stdio.h>
           #include <string.h>
           #include <unistd.h>
           #include <stdint.h>
           #include <pthread.h>
+          #include <time.h>
           #include <sys/stat.h>
           #include <sys/socket.h>
           #include <netinet/in.h>
@@ -56,454 +44,87 @@ jobs:
           #include <orbis/Ssl.h>
           #include <orbis/Http.h>
           #include <orbis/Sysmodule.h>
-
-          #define PORT 12800
-
-          static const char* URL =
-              "https://playzonestore.pages.dev/test.txt";
-
-          static const char* DEST =
-              "/data/playzone/test.txt";
-
-          static pthread_mutex_t lock =
-              PTHREAD_MUTEX_INITIALIZER;
-
-          static const char* state = "idle";
-          static int progress = 0;
-          static size_t downloaded = 0;
-          static int errorCode = 0;
-
-          static void setState(const char* value, int error)
-          {
-              pthread_mutex_lock(&lock);
-              state = value;
-              errorCode = error;
-              pthread_mutex_unlock(&lock);
+          static const char* URL="https://playzonestore.pages.dev/test-8mb.bin";
+          static const char* PART="/data/playzone/test-8mb.bin.part";
+          static const char* DEST="/data/playzone/test-8mb.bin";
+          static const size_t EXPECTED=8388608;
+          static const uint32_t HASH=0xcf457977u;
+          static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
+          static const char* state="idle";
+          static size_t downloaded=0;
+          static int errorCode=0;
+          static double speed=0;
+          static double now(){ struct timespec t={}; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec+t.tv_nsec/1e9; }
+          static void* worker(void*){
+           int pool=-1,ssl=-1,http=-1,tmpl=-1,conn=-1,req=-1,code=0,r=0,err=0;
+           size_t bytes=0,total=0; uint32_t hash=2166136261u; FILE* f=NULL;
+           unsigned char buf[16384]; double start=now();
+           sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_HTTP);
+           pool=sceNetPoolCreate("PlayZonePool",1024*1024,0); if(pool<0){err=pool;goto done;}
+           ssl=sceSslInit(1024*1024); if(ssl<0){err=ssl;goto done;}
+           http=sceHttpInit(pool,ssl,1024*1024); if(http<0){err=http;goto done;}
+           tmpl=sceHttpCreateTemplate(http,"PlayZone/0.4.2",1,0); if(tmpl<0){err=tmpl;goto done;}
+           sceHttpSetConnectTimeOut(tmpl,15000000);
+           conn=sceHttpCreateConnectionWithURL(tmpl,URL,0); if(conn<0){err=conn;goto done;}
+           req=sceHttpCreateRequestWithURL(conn,0,URL,0); if(req<0){err=req;goto done;}
+           r=sceHttpSendRequest(req,NULL,0); if(r<0){err=r;goto done;}
+           r=sceHttpGetStatusCode(req,&code); if(r<0||code!=200){err=r<0?r:(code?code:-10);goto done;}
+           sceHttpGetResponseContentLength(req,&r,&total);
+           if(total && total!=EXPECTED){err=-106;goto done;}
+           mkdir("/data/playzone",0777); f=fopen(PART,"wb"); if(!f){err=-100;goto done;}
+           start=now();
+           while(1){
+            r=sceHttpReadData(req,buf,sizeof(buf)); if(r<0){err=r;break;} if(!r)break;
+            if((size_t)r>EXPECTED-bytes){err=-101;break;}
+            if(fwrite(buf,1,r,f)!=(size_t)r){err=-102;break;}
+            bytes+=r; double elapsed=now()-start;
+            pthread_mutex_lock(&lock); downloaded=bytes; speed=elapsed>0?bytes/elapsed:0; pthread_mutex_unlock(&lock);
+           }
+           done:
+           if(f && fclose(f)!=0 && !err)err=-103;
+           if(req>=0)sceHttpDeleteRequest(req);
+           if(conn>=0)sceHttpDeleteConnection(conn);
+           if(tmpl>=0)sceHttpDeleteTemplate(tmpl);
+           if(http>=0)sceHttpTerm(http);
+           if(ssl>=0)sceSslTerm();
+           if(pool>=0)sceNetPoolDestroy(pool);
+           if(!err && bytes!=EXPECTED)err=-104;
+           if(!err){
+            f=fopen(PART,"rb"); if(!f)err=-107;
+            else {size_t n=0,checked=0; while((n=fread(buf,1,sizeof(buf),f))>0){checked+=n;for(size_t i=0;i<n;i++)hash=(hash^buf[i])*16777619u;} if(ferror(f)||checked!=EXPECTED||hash!=HASH)err=-108; fclose(f);}
+           }
+           if(!err && rename(PART,DEST)!=0)err=-105;
+           if(err)unlink(PART);
+           pthread_mutex_lock(&lock); state=err?"error":"completed";errorCode=err;pthread_mutex_unlock(&lock);
+           return NULL;
           }
-
-          static void* downloadWorker(void*)
-          {
-              int pool = -1;
-              int ssl = -1;
-              int http = -1;
-              int tmpl = -1;
-              int conn = -1;
-              int req = -1;
-              int code = 0;
-              int result = 0;
-              int failure = 0;
-              size_t total = 0;
-              size_t bytes = 0;
-              FILE* file = NULL;
-
-              unsigned char buffer[16384];
-
-              sceSysmoduleLoadModuleInternal(
-                  ORBIS_SYSMODULE_INTERNAL_HTTP
-              );
-
-              pool = sceNetPoolCreate(
-                  "PlayZonePool", 1024 * 1024, 0
-              );
-
-              if (pool < 0) {
-                  failure = pool;
-                  goto cleanup;
-              }
-
-              ssl = sceSslInit(1024 * 1024);
-
-              if (ssl < 0) {
-                  failure = ssl;
-                  goto cleanup;
-              }
-
-              http = sceHttpInit(
-                  pool, ssl, 1024 * 1024
-              );
-
-              if (http < 0) {
-                  failure = http;
-                  goto cleanup;
-              }
-
-              tmpl = sceHttpCreateTemplate(
-                  http, "PlayZone/0.4.1", 1, 0
-              );
-
-              if (tmpl < 0) {
-                  failure = tmpl;
-                  goto cleanup;
-              }
-
-              sceHttpSetConnectTimeOut(
-                  tmpl, 15000000
-              );
-
-              conn = sceHttpCreateConnectionWithURL(
-                  tmpl, URL, 0
-              );
-
-              if (conn < 0) {
-                  failure = conn;
-                  goto cleanup;
-              }
-
-              req = sceHttpCreateRequestWithURL(
-                  conn, 0, URL, 0
-              );
-
-              if (req < 0) {
-                  failure = req;
-                  goto cleanup;
-              }
-
-              result = sceHttpSendRequest(
-                  req, NULL, 0
-              );
-
-              if (result < 0) {
-                  failure = result;
-                  goto cleanup;
-              }
-
-              result = sceHttpGetStatusCode(
-                  req, &code
-              );
-
-              if (result < 0 || code != 200) {
-                  failure = result < 0 ? result : code;
-                  if (!failure) failure = -10;
-                  goto cleanup;
-              }
-
-              sceHttpGetResponseContentLength(
-                  req, &result, &total
-              );
-
-              mkdir("/data/playzone", 0777);
-
-              file = fopen(
-                  "/data/playzone/test.txt.part", "wb"
-              );
-
-              if (!file) {
-                  failure = -100;
-                  goto cleanup;
-              }
-
-              while (1)
-              {
-                  result = sceHttpReadData(
-                      req, buffer, sizeof(buffer)
-                  );
-
-                  if (result < 0) {
-                      failure = result;
-                      break;
-                  }
-
-                  if (result == 0)
-                      break;
-
-                  if (bytes + result > 1048576) {
-                      failure = -101;
-                      break;
-                  }
-
-                  if (fwrite(buffer, 1, result, file)
-                      != (size_t)result) {
-                      failure = -102;
-                      break;
-                  }
-
-                  bytes += result;
-
-                  pthread_mutex_lock(&lock);
-
-                  downloaded = bytes;
-
-                  if (total > 0) {
-                      progress = (int)(
-                          bytes * 100 / total
-                      );
-
-                      if (progress > 99)
-                          progress = 99;
-                  }
-
-                  pthread_mutex_unlock(&lock);
-              }
-
-          cleanup:
-
-              if (file) {
-                  if (fclose(file) != 0 && !failure)
-                      failure = -103;
-              }
-
-              if (req >= 0)
-                  sceHttpDeleteRequest(req);
-
-              if (conn >= 0)
-                  sceHttpDeleteConnection(conn);
-
-              if (tmpl >= 0)
-                  sceHttpDeleteTemplate(tmpl);
-
-              if (http >= 0)
-                  sceHttpTerm(http);
-
-              if (ssl >= 0)
-                  sceSslTerm();
-
-              if (pool >= 0)
-                  sceNetPoolDestroy(pool);
-
-              if (!failure && (
-                  bytes == 0 ||
-                  (total > 0 && bytes != total)
-              ))
-                  failure = -104;
-
-              if (!failure && rename(
-                  "/data/playzone/test.txt.part",
-                  DEST
-              ) != 0)
-                  failure = -105;
-
-              if (failure)
-              {
-                  unlink("/data/playzone/test.txt.part");
-                  setState("error", failure);
-              }
-              else
-              {
-                  pthread_mutex_lock(&lock);
-                  progress = 100;
-                  state = "completed";
-                  errorCode = 0;
-                  pthread_mutex_unlock(&lock);
-              }
-
-              return NULL;
+          static void reply(int c,const char* status,const char* body){
+           char out[2048];int n=snprintf(out,sizeof(out),"HTTP/1.1 %s\r\nContent-Type: application/json\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",status,strlen(body),body);
+           if(n<=0||n>=(int)sizeof(out))return;int sent=0;while(sent<n){int r=sceNetSend(c,out+sent,n-sent,0);if(r<=0)break;sent+=r;}
           }
-
-          static void sendResponse(
-              int client,
-              const char* status,
-              const char* body
-          )
-          {
-              char response[2048];
-
-              int length = snprintf(
-                  response, sizeof(response),
-                  "HTTP/1.1 %s\r\n"
-                  "Content-Type: application/json\r\n"
-                  "Content-Length: %zu\r\n"
-                  "Connection: close\r\n\r\n%s",
-                  status, strlen(body), body
-              );
-
-              if (length <= 0 ||
-                  length >= (int)sizeof(response))
-                  return;
-
-              int sent = 0;
-
-              while (sent < length)
-              {
-                  int n = sceNetSend(
-                      client, response + sent,
-                      length - sent, 0
-                  );
-
-                  if (n <= 0)
-                      break;
-
-                  sent += n;
-              }
+          static void handle(int c,const char* q){
+           if(!strncmp(q,"GET / ",6))reply(c,"200 OK","{\"status\":\"success\",\"name\":\"PlayZone Installer\",\"version\":\"0.4.2\"}");
+           else if(!strncmp(q,"POST /download ",15)){
+            pthread_mutex_lock(&lock);if(!strcmp(state,"downloading")){pthread_mutex_unlock(&lock);reply(c,"409 Conflict","{\"status\":\"busy\"}");return;}
+            state="downloading";downloaded=0;speed=0;errorCode=0;pthread_mutex_unlock(&lock);
+            pthread_t t;int r=pthread_create(&t,NULL,worker,NULL);if(r){pthread_mutex_lock(&lock);state="error";errorCode=r;pthread_mutex_unlock(&lock);reply(c,"500 Internal Server Error","{\"status\":\"error\"}");return;}pthread_detach(t);reply(c,"200 OK","{\"status\":\"success\",\"download_started\":true}");
+           }else if(!strncmp(q,"GET /progress ",14)){
+            char body[512];pthread_mutex_lock(&lock);bool complete=!strcmp(state,"completed");int pct=complete?100:(int)(downloaded*100/EXPECTED);if(!complete&&pct>99)pct=99;
+            double eta=(!strcmp(state,"downloading")&&speed>0)?(EXPECTED-downloaded)/speed:-1;
+            snprintf(body,sizeof(body),"{\"status\":\"success\",\"state\":\"%s\",\"progress\":%d,\"downloaded\":%zu,\"total\":%zu,\"speed\":%.0f,\"speed_mbps\":%.3f,\"eta_seconds\":%.1f,\"verified\":%s,\"error\":%d}",state,pct,downloaded,EXPECTED,speed,speed/1000000.0,eta,complete?"true":"false",errorCode);pthread_mutex_unlock(&lock);reply(c,"200 OK",body);
+           }else reply(c,"404 Not Found","{\"status\":\"error\"}");
           }
-
-          static void handleRequest(
-              int client, const char* request
-          )
-          {
-              if (strncmp(request, "GET / ", 6) == 0)
-              {
-                  sendResponse(
-                      client, "200 OK",
-                      "{\"status\":\"success\","
-                      "\"name\":\"PlayZone Installer\","
-                      "\"version\":\"0.4.1\"}"
-                  );
-              }
-              else if (
-                  strncmp(request, "POST /download ", 15) == 0
-              )
-              {
-                  pthread_mutex_lock(&lock);
-
-                  if (strcmp(state, "downloading") == 0)
-                  {
-                      pthread_mutex_unlock(&lock);
-
-                      sendResponse(
-                          client, "409 Conflict",
-                          "{\"status\":\"busy\"}"
-                      );
-
-                      return;
-                  }
-
-                  state = "downloading";
-                  progress = 0;
-                  downloaded = 0;
-                  errorCode = 0;
-
-                  pthread_mutex_unlock(&lock);
-
-                  pthread_t thread;
-
-                  int result = pthread_create(
-                      &thread, NULL, downloadWorker, NULL
-                  );
-
-                  if (result != 0)
-                  {
-                      setState("error", result);
-
-                      sendResponse(
-                          client,
-                          "500 Internal Server Error",
-                          "{\"status\":\"error\"}"
-                      );
-
-                      return;
-                  }
-
-                  pthread_detach(thread);
-
-                  sendResponse(
-                      client, "200 OK",
-                      "{\"status\":\"success\","
-                      "\"download_started\":true,"
-                      "\"mode\":\"real_test\"}"
-                  );
-              }
-              else if (
-                  strncmp(request, "GET /progress ", 14) == 0
-              )
-              {
-                  char body[512];
-
-                  pthread_mutex_lock(&lock);
-
-                  snprintf(
-                      body, sizeof(body),
-                      "{\"status\":\"success\","
-                      "\"state\":\"%s\","
-                      "\"progress\":%d,"
-                      "\"downloaded\":%zu,"
-                      "\"error\":%d}",
-                      state, progress,
-                      downloaded, errorCode
-                  );
-
-                  pthread_mutex_unlock(&lock);
-
-                  sendResponse(client, "200 OK", body);
-              }
-              else
-              {
-                  sendResponse(
-                      client, "404 Not Found",
-                      "{\"status\":\"error\"}"
-                  );
-              }
-          }
-
-          int main()
-          {
-              sceSysmoduleLoadModuleInternal(
-                  ORBIS_SYSMODULE_INTERNAL_NET
-              );
-
-              sceNetInit();
-
-              int server = sceNetSocket(
-                  "PlayZone", AF_INET, SOCK_STREAM, 0
-              );
-
-              if (server < 0)
-                  return 1;
-
-              struct sockaddr_in addr = {};
-
-              addr.sin_len = sizeof(addr);
-              addr.sin_family = AF_INET;
-              addr.sin_port = sceNetHtons(PORT);
-              addr.sin_addr.s_addr = INADDR_ANY;
-
-              int result = sceNetBind(
-                  server,
-                  reinterpret_cast<const OrbisNetSockaddr*>(&addr),
-                  sizeof(addr)
-              );
-
-              if (result < 0)
-                  return 1;
-
-              if (sceNetListen(server, 4) < 0)
-                  return 1;
-
-              while (1)
-              {
-                  int client = sceNetAccept(
-                      server, NULL, NULL
-                  );
-
-                  if (client < 0) {
-                      sleep(1);
-                      continue;
-                  }
-
-                  char buffer[4096] = {};
-                  int used = 0;
-
-                  while (used < (int)sizeof(buffer) - 1)
-                  {
-                      int received = sceNetRecv(
-                          client, buffer + used,
-                          sizeof(buffer) - 1 - used, 0
-                      );
-
-                      if (received <= 0)
-                          break;
-
-                      used += received;
-                      buffer[used] = '\0';
-
-                      if (strstr(buffer, "\r\n\r\n"))
-                          break;
-                  }
-
-                  if (used > 0)
-                      handleRequest(client, buffer);
-
-                  sceNetSocketClose(client);
-              }
-
-              return 0;
+          int main(){
+           sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NET);sceNetInit();
+           int s=sceNetSocket("PlayZone",AF_INET,SOCK_STREAM,0);if(s<0)return 1;
+           struct sockaddr_in a={};a.sin_len=sizeof(a);a.sin_family=AF_INET;a.sin_port=sceNetHtons(12800);a.sin_addr.s_addr=INADDR_ANY;
+           if(sceNetBind(s,reinterpret_cast<const OrbisNetSockaddr*>(&a),sizeof(a))<0)return 1;if(sceNetListen(s,4)<0)return 1;
+           while(1){int c=sceNetAccept(s,NULL,NULL);if(c<0){sleep(1);continue;}char b[4096]={};int used=0;while(used<(int)sizeof(b)-1){int n=sceNetRecv(c,b+used,sizeof(b)-1-used,0);if(n<=0)break;used+=n;b[used]=0;if(strstr(b,"\r\n\r\n"))break;}if(used>0)handle(c,b);sceNetSocketClose(c);}
           }
           CPP
-
           rm -f sce_sys/param.sfo pkg.gp4 eboot.bin *.pkg
           rm -rf hello_world/x64/Debug
-
           make
-
       - name: Upload PlayZone PKG
         uses: actions/upload-artifact@v4
         with:

@@ -38,7 +38,7 @@ jobs:
           sed -i 's/^TITLE .*:=.*/TITLE := PlayZone Installer/' Makefile
           sed -i 's/BREW00083/PZIN00001/g' Makefile
           sed -i 's/HELLOWORLD000000/PLAYZONEINST0001/g' Makefile
-          sed -i '/^LIBS/s/$/ -lSceNet/' Makefile
+          sed -i '/^LIBS/s/$/ -lSceNet -lSceSysmodule/' Makefile
 
           cp "$ROOT/icon0.png" sce_sys/icon0.png
 
@@ -48,50 +48,83 @@ jobs:
           #include <unistd.h>
           #include <sys/socket.h>
           #include <netinet/in.h>
+          #include <orbis/Net.h>
+          #include <orbis/Sysmodule.h>
+
+          static void fail(const char* stage, int result)
+          {
+              printf("PlayZone: %s failed: %d\n", stage, result);
+              fflush(stdout);
+              while (1) sleep(1);
+          }
 
           int main()
           {
-              int server = socket(AF_INET, SOCK_STREAM, 0);
+              int result = sceSysmoduleLoadModule(0x0000);
+              printf("Network module: %d\n", result);
 
-              if (server < 0) {
-                  while (1) sleep(1);
-              }
+              result = sceNetInit();
+              printf("Network init: %d\n", result);
+              fflush(stdout);
 
-              int opt = 1;
-              setsockopt(server, SOL_SOCKET,
-                         SO_REUSEADDR, &opt, sizeof(opt));
+              int server = sceNetSocket(
+                  "PlayZone",
+                  AF_INET,
+                  SOCK_STREAM,
+                  0
+              );
+
+              if (server < 0)
+                  fail("socket", server);
 
               struct sockaddr_in addr = {};
+              addr.sin_len = sizeof(addr);
               addr.sin_family = AF_INET;
               addr.sin_port = htons(12800);
               addr.sin_addr.s_addr = INADDR_ANY;
 
-              if (bind(server, (struct sockaddr*)&addr,
-                       sizeof(addr)) < 0) {
-                  while (1) sleep(1);
-              }
+              result = sceNetBind(
+                  server,
+                  (struct sockaddr*)&addr,
+                  sizeof(addr)
+              );
 
-              if (listen(server, 4) < 0) {
-                  while (1) sleep(1);
-              }
+              if (result < 0)
+                  fail("bind", result);
 
-              while (1) {
-                  int client = accept(server, NULL, NULL);
+              result = sceNetListen(server, 4);
 
-                  if (client < 0) {
+              if (result < 0)
+                  fail("listen", result);
+
+              printf("PlayZone listening on port 12800\n");
+              fflush(stdout);
+
+              while (1)
+              {
+                  int client = sceNetAccept(
+                      server, NULL, NULL
+                  );
+
+                  if (client < 0)
+                  {
                       sleep(1);
                       continue;
                   }
 
                   char buffer[2048] = {};
-                  int received = recv(client, buffer,
-                                      sizeof(buffer)-1, 0);
 
-                  if (received > 0) {
+                  int received = sceNetRecv(
+                      client, buffer,
+                      sizeof(buffer) - 1, 0
+                  );
+
+                  if (received > 0)
+                  {
                       const char* body =
                           "{\"status\":\"success\","
                           "\"name\":\"PlayZone Installer\","
-                          "\"version\":\"0.1.0\"}";
+                          "\"version\":\"0.2.0\"}";
 
                       char response[1024];
 
@@ -102,11 +135,13 @@ jobs:
                           "Connection: close\r\n\r\n%s",
                           strlen(body), body);
 
-                      send(client, response,
-                           strlen(response), 0);
+                      sceNetSend(
+                          client, response,
+                          strlen(response), 0
+                      );
                   }
 
-                  close(client);
+                  sceNetSocketClose(client);
               }
 
               return 0;

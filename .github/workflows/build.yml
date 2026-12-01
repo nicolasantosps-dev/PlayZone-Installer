@@ -1,0 +1,41 @@
+name: Build PlayZone Installer
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld make wget
+
+      - name: Download OpenOrbis
+        run: |
+          wget https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-5.4.tar.gz -O toolchain.tar.gz
+          mkdir -p toolchain
+          tar -xzf toolchain.tar.gz -C toolchain
+          find toolchain -name create-fself
+
+      - name: Compile Installer
+        run: |
+          FSELF=$(find "$PWD/toolchain" -name create-fself -type f | head -n 1)
+          test -n "$FSELF"
+          export OO_PS4_TOOLCHAIN=$(dirname "$(dirname "$(dirname "$FSELF")")")
+          chmod +x "$FSELF"
+          make
+
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: PlayZone-Installer
+          path: eboot.bin
+          if-no-files-found: error

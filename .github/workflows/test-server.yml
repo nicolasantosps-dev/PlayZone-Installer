@@ -1,0 +1,24 @@
+name: Test External Server
+on:
+  push:
+    paths:
+      - '.github/workflows/test-server.yml'
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify file
+        run: |
+          curl -fL --max-time 300 https://fsn1-speed.hetzner.com/100MB.bin -o test.bin
+          python3 - <<'PY'
+          h = 2166136261
+          size = 0
+          with open("test.bin", "rb") as f:
+              while chunk := f.read(65536):
+                  size += len(chunk)
+                  for b in chunk:
+                      h = ((h ^ b) * 16777619) & 0xffffffff
+          print("SIZE:", size)
+          print("HASH:", hex(h))
+          PY

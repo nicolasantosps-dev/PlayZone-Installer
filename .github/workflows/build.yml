@@ -60,10 +60,12 @@ jobs:
 
           int main()
           {
-              int result = sceSysmoduleLoadModule(0x0000);
-              printf("Network module: %d\n", result);
+              sceSysmoduleLoadModuleInternal(
+                  ORBIS_SYSMODULE_INTERNAL_NET
+              );
 
-              result = sceNetInit();
+              int result = sceNetInit();
+
               printf("Network init: %d\n", result);
               fflush(stdout);
 
@@ -80,12 +82,12 @@ jobs:
               struct sockaddr_in addr = {};
               addr.sin_len = sizeof(addr);
               addr.sin_family = AF_INET;
-              addr.sin_port = htons(12800);
+              addr.sin_port = sceNetHtons(12800);
               addr.sin_addr.s_addr = INADDR_ANY;
 
               result = sceNetBind(
                   server,
-                  (struct sockaddr*)&addr,
+                  reinterpret_cast<const OrbisNetSockaddr*>(&addr),
                   sizeof(addr)
               );
 
@@ -124,7 +126,7 @@ jobs:
                       const char* body =
                           "{\"status\":\"success\","
                           "\"name\":\"PlayZone Installer\","
-                          "\"version\":\"0.2.0\"}";
+                          "\"version\":\"0.3.0\"}";
 
                       char response[1024];
 

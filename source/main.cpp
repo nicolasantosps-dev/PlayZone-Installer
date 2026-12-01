@@ -1,3 +1,13 @@
+#include <unistd.h>
+
+int main() {
+    while (true) {
+        sleep(1);
+    }
+    return 0;
+}
+
+#if 0
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -63,3 +73,4 @@ int main() {
     close(server);
     return 0;
 }
+#endif

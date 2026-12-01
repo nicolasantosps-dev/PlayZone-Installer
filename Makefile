@@ -12,7 +12,7 @@ LD := ld.lld
 BUILD := build
 OBJ := $(BUILD)/main.o
 
-LIBS := -lc -lkernel -lc++ -lSceNet
+LIBS := -lc -lkernel -lc++
 
 CXXFLAGS := --target=x86_64-pc-freebsd12-elf \
 	-fPIC -funwind-tables -c \
@@ -23,8 +23,7 @@ CXXFLAGS := --target=x86_64-pc-freebsd12-elf \
 LDFLAGS := -m elf_x86_64 -pie \
 	--script $(TOOLCHAIN)/link.x \
 	--eh-frame-hdr \
-	-L$(TOOLCHAIN)/lib \
-	$(LIBS) $(TOOLCHAIN)/lib/crt1.o
+	-L$(TOOLCHAIN)/lib
 
 all: $(CONTENT_ID).pkg
 
@@ -35,7 +34,7 @@ $(OBJ): source/main.cpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
 eboot.bin: $(OBJ)
-	$(LD) $(OBJ) -o $(BUILD)/installer.elf $(LDFLAGS)
+	$(LD) $(LDFLAGS) $(TOOLCHAIN)/lib/crt1.o $(OBJ) $(LIBS) -o $(BUILD)/installer.elf
 	$(BIN)/create-fself -in=$(BUILD)/installer.elf -out=$(BUILD)/installer.oelf --eboot "$@" --paid 0x3800000000000011
 
 sce_sys:

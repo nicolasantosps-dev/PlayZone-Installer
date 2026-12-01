@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "games": [
+    {
+      "id": "network-test-100mb",
+      "title": "Diagnóstico de download — 100 MiB",
+      "sources": [
+        {
+          "protocol": "https",
+          "uri": "https://fsn1-speed.hetzner.com/100MB.bin",
+          "sizeBytes": 104857600
+        }
+      ]
+    }
+  ]
+}

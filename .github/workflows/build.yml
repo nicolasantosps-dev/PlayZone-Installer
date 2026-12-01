@@ -1,7 +1,7 @@
 name: Build PlayZone Installer
 on:
   push:
-    branches: [main]
+    branches: [main, v0.7-fpkgi-integration]
   workflow_dispatch:
 jobs:
   build:
@@ -165,8 +165,8 @@ jobs:
            }else if(!strncmp(q,"GET /queue ",11)){
             char body[256];pthread_mutex_lock(&lock);int n=snprintf(body,sizeof(body),"{\"active\":%d,\"queue\":[",active);for(int i=0;i<count;i++)n+=snprintf(body+n,sizeof(body)-n,"%s%d",i?",":"",queue[i]);snprintf(body+n,sizeof(body)-n,"]}");pthread_mutex_unlock(&lock);reply(c,"200 OK",body);
            }else if(!strncmp(q,"GET /progress ",14)){
-            char body[512];pthread_mutex_lock(&lock);bool complete=!strcmp(state,"completed");int pct=complete?100:(int)(downloaded*100/EXPECTED);if(!complete&&pct>99)pct=99;
-            double eta=(!strcmp(state,"downloading")&&speed>0)?(EXPECTED-downloaded)/speed:-1;
+            char body[512];pthread_mutex_lock(&lock);bool complete=!strcmp(state,"completed");int pct=complete?100:(int)((double)downloaded*100.0/EXPECTED);if(!complete&&pct>99)pct=99;
+            double eta=(!strcmp(state,"downloading")&&speed>0&&downloaded<=EXPECTED)?(EXPECTED-downloaded)/speed:-1;
             snprintf(body,sizeof(body),"{\"status\":\"success\",\"state\":\"%s\",\"progress\":%d,\"downloaded\":%zu,\"total\":%zu,\"speed\":%.0f,\"speed_mbps\":%.3f,\"eta_seconds\":%.1f,\"verified\":%s,\"error\":%d}",state,pct,downloaded,EXPECTED,speed,speed/1000000.0,eta,complete?"true":"false",errorCode);pthread_mutex_unlock(&lock);reply(c,"200 OK",body);
            }else reply(c,"404 Not Found","{\"status\":\"error\"}");
           }

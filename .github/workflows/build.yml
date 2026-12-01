@@ -38,6 +38,7 @@ jobs:
           #include <pthread.h>
           #include <time.h>
           #include <sys/stat.h>
+          #include <sys/statvfs.h>
           #include <sys/socket.h>
           #include <netinet/in.h>
           #include <orbis/Net.h>
@@ -50,10 +51,23 @@ jobs:
           static size_t EXPECTED=8388608;
           static uint32_t HASH=0xcf457977u;
           static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
-          static const char* state="idle";
           static size_t downloaded=0;
           static int errorCode=0;
           static double speed=0;
+          static const char* state="idle";
+          static const char* TOKEN="0b9fd622eaa11bf9ae5b60bead9d4f48";
+          static int queue[8], count=0, active=0;
+          static bool paused=false, cancelled=false;
+          static void selectFile(int id){
+           active=id;
+           if(id==1){URL="https://playzonestore.pages.dev/test.txt";PART="/data/playzone/test.txt.part";DEST="/data/playzone/test.txt";EXPECTED=42;HASH=0xbd98875du;}
+           else{URL="https://playzonestore.pages.dev/test-8mb.bin";PART="/data/playzone/test-8mb.bin.part";DEST="/data/playzone/test-8mb.bin";EXPECTED=8388608;HASH=0xcf457977u;}
+           state="downloading";downloaded=0;speed=0;errorCode=0;paused=false;cancelled=false;
+          }
+          static void* worker(void*);
+          static int launch(){pthread_t t;int r=pthread_create(&t,NULL,worker,NULL);if(r){state="error";errorCode=r;active=0;}else pthread_detach(t);return r;}
+          static bool authorized(const char* q){char h[96];snprintf(h,sizeof(h),"\r\nX-PlayZone-Token: %s\r\n",TOKEN);return strstr(q,h)!=NULL;}
+
           static double now(){ struct timespec t={}; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec+t.tv_nsec/1e9; }
           static void* worker(void*){
            int pool=-1,ssl=-1,http=-1,tmpl=-1,conn=-1,req=-1,code=0,r=0,err=0;
@@ -63,7 +77,7 @@ jobs:
            pool=sceNetPoolCreate("PlayZonePool",1024*1024,0); if(pool<0){err=pool;goto done;}
            ssl=sceSslInit(1024*1024); if(ssl<0){err=ssl;goto done;}
            http=sceHttpInit(pool,ssl,1024*1024); if(http<0){err=http;goto done;}
-           tmpl=sceHttpCreateTemplate(http,"PlayZone/0.4.3",1,0); if(tmpl<0){err=tmpl;goto done;}
+           tmpl=sceHttpCreateTemplate(http,"PlayZone/0.5.0",1,0); if(tmpl<0){err=tmpl;goto done;}
            sceHttpSetConnectTimeOut(tmpl,15000000);
            conn=sceHttpCreateConnectionWithURL(tmpl,URL,0); if(conn<0){err=conn;goto done;}
            req=sceHttpCreateRequestWithURL(conn,0,URL,0); if(req<0){err=req;goto done;}
@@ -74,6 +88,7 @@ jobs:
            mkdir("/data/playzone",0777); f=fopen(PART,"wb"); if(!f){err=-100;goto done;}
            start=now();
            while(1){
+            while(1){pthread_mutex_lock(&lock);bool stop=cancelled,hold=paused;pthread_mutex_unlock(&lock);if(stop){err=-109;break;}if(!hold)break;usleep(100000);} if(err)break;
             r=sceHttpReadData(req,buf,sizeof(buf)); if(r<0){err=r;break;} if(!r)break;
             if((size_t)r>EXPECTED-bytes){err=-101;break;}
             if(fwrite(buf,1,r,f)!=(size_t)r){err=-102;break;}
@@ -93,9 +108,13 @@ jobs:
             f=fopen(PART,"rb"); if(!f)err=-107;
             else {size_t n=0,checked=0; while((n=fread(buf,1,sizeof(buf),f))>0){checked+=n;for(size_t i=0;i<n;i++)hash=(hash^buf[i])*16777619u;} if(ferror(f)||checked!=EXPECTED||hash!=HASH)err=-108; fclose(f);}
            }
+           pthread_mutex_lock(&lock);
+           if(cancelled)err=-109;
            if(!err && rename(PART,DEST)!=0)err=-105;
            if(err)unlink(PART);
-           pthread_mutex_lock(&lock); state=err?"error":"completed";errorCode=err;pthread_mutex_unlock(&lock);
+           state=err==-109?"cancelled":(err?"error":"completed");errorCode=err;active=0;paused=false;cancelled=false;
+           if(count){int id=queue[0];for(int i=1;i<count;i++)queue[i-1]=queue[i];count--;selectFile(id);launch();}
+           pthread_mutex_unlock(&lock);
            return NULL;
           }
           static void reply(int c,const char* status,const char* body){
@@ -103,16 +122,20 @@ jobs:
            if(n<=0||n>=(int)sizeof(out))return;int sent=0;while(sent<n){int r=sceNetSend(c,out+sent,n-sent,0);if(r<=0)break;sent+=r;}
           }
           static void handle(int c,const char* q){
-           if(!strncmp(q,"GET / ",6))reply(c,"200 OK","{\"status\":\"success\",\"name\":\"PlayZone Installer\",\"version\":\"0.4.3\"}");
-           else if(!strncmp(q,"POST /download ",15)||!strncmp(q,"POST /download?file=test.txt ",29)||!strncmp(q,"POST /download?file=test-8mb.bin ",33)){
-            pthread_mutex_lock(&lock);if(!strcmp(state,"downloading")){pthread_mutex_unlock(&lock);reply(c,"409 Conflict","{\"status\":\"busy\"}");return;}
-            if(!strncmp(q,"POST /download?file=test.txt ",29)){
-             URL="https://playzonestore.pages.dev/test.txt"; PART="/data/playzone/test.txt.part"; DEST="/data/playzone/test.txt"; EXPECTED=42; HASH=0xbd98875du;
-            }else{
-             URL="https://playzonestore.pages.dev/test-8mb.bin"; PART="/data/playzone/test-8mb.bin.part"; DEST="/data/playzone/test-8mb.bin"; EXPECTED=8388608; HASH=0xcf457977u;
-            }
-            state="downloading";downloaded=0;speed=0;errorCode=0;pthread_mutex_unlock(&lock);
-            pthread_t t;int r=pthread_create(&t,NULL,worker,NULL);if(r){pthread_mutex_lock(&lock);state="error";errorCode=r;pthread_mutex_unlock(&lock);reply(c,"500 Internal Server Error","{\"status\":\"error\"}");return;}pthread_detach(t);reply(c,"200 OK","{\"status\":\"success\",\"download_started\":true}");
+           if(!strncmp(q,"GET / ",6))reply(c,"200 OK","{\"status\":\"success\",\"name\":\"PlayZone Installer\",\"version\":\"0.5.0\"}");
+           else if(!authorized(q))reply(c,"401 Unauthorized","{\"status\":\"unauthorized\"}");
+           else if(!strncmp(q,"POST /download?file=test.txt ",strlen("POST /download?file=test.txt "))||!strncmp(q,"POST /download?file=test-8mb.bin ",strlen("POST /download?file=test-8mb.bin "))){
+            int id=strstr(q,"POST /download?file=test.txt ")==q?1:2;
+            pthread_mutex_lock(&lock);
+            if(active){if(count==8){pthread_mutex_unlock(&lock);reply(c,"409 Conflict","{\"status\":\"queue_full\"}");return;}queue[count++]=id;pthread_mutex_unlock(&lock);reply(c,"202 Accepted","{\"status\":\"queued\"}");return;}
+            selectFile(id);int r=launch();pthread_mutex_unlock(&lock);reply(c,r?"500 Internal Server Error":"200 OK",r?"{\"status\":\"error\"}":"{\"status\":\"success\",\"download_started\":true}");
+           }else if(!strncmp(q,"POST /pause ",12)||!strncmp(q,"POST /resume ",13)||!strncmp(q,"POST /cancel ",13)){
+            pthread_mutex_lock(&lock);bool ok=active!=0&&!cancelled;if(ok){if(!strncmp(q,"POST /cancel ",13)){cancelled=true;paused=false;state="cancelling";}else{paused=!strncmp(q,"POST /pause ",12);state=paused?"paused":"downloading";}}pthread_mutex_unlock(&lock);reply(c,ok?"200 OK":"409 Conflict",ok?"{\"status\":\"success\"}":"{\"status\":\"idle\"}");
+           }else if(!strncmp(q,"GET /catalog ",13))reply(c,"200 OK","{\"files\":[\"test.txt\",\"test-8mb.bin\"]}");
+           else if(!strncmp(q,"GET /storage ",13)){
+            struct statvfs v={};char body[256];if(statvfs("/data",&v)==0){snprintf(body,sizeof(body),"{\"free\":%llu,\"total\":%llu}",(unsigned long long)v.f_bavail*v.f_frsize,(unsigned long long)v.f_blocks*v.f_frsize);reply(c,"200 OK",body);}else reply(c,"500 Internal Server Error","{\"status\":\"error\"}");
+           }else if(!strncmp(q,"GET /queue ",11)){
+            char body[256];pthread_mutex_lock(&lock);int n=snprintf(body,sizeof(body),"{\"active\":%d,\"queue\":[",active);for(int i=0;i<count;i++)n+=snprintf(body+n,sizeof(body)-n,"%s%d",i?",":"",queue[i]);snprintf(body+n,sizeof(body)-n,"]}");pthread_mutex_unlock(&lock);reply(c,"200 OK",body);
            }else if(!strncmp(q,"GET /progress ",14)){
             char body[512];pthread_mutex_lock(&lock);bool complete=!strcmp(state,"completed");int pct=complete?100:(int)(downloaded*100/EXPECTED);if(!complete&&pct>99)pct=99;
             double eta=(!strcmp(state,"downloading")&&speed>0)?(EXPECTED-downloaded)/speed:-1;

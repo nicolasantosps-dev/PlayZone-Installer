@@ -9,32 +9,34 @@ BIN := $(TOOLCHAIN)/bin/linux
 CXX := clang++
 LD := ld.lld
 
-CXXFLAGS := --target=x86_64-pc-freebsd12-elf \
-    -isysroot $(TOOLCHAIN) \
-    -I$(TOOLCHAIN)/include \
-    -I$(TOOLCHAIN)/include/c++/v1 \
-    -O2 -fPIC -std=c++17
+BUILD := build
+OBJ := $(BUILD)/main.o
 
 LIBS := -lc -lkernel -lc++ -lSceNet
 
+CXXFLAGS := --target=x86_64-pc-freebsd12-elf \
+	-fPIC -funwind-tables -c \
+	-isysroot $(TOOLCHAIN) \
+	-isystem $(TOOLCHAIN)/include \
+	-isystem $(TOOLCHAIN)/include/c++/v1
+
+LDFLAGS := -m elf_x86_64 -pie \
+	--script $(TOOLCHAIN)/link.x \
+	--eh-frame-hdr \
+	-L$(TOOLCHAIN)/lib \
+	$(LIBS) $(TOOLCHAIN)/lib/crt1.o
+
 all: $(CONTENT_ID).pkg
 
-main.o: source/main.cpp
-	$(CXX) $(CXXFLAGS) -c $< -o $@
+$(BUILD):
+	mkdir -p $(BUILD)
 
-installer.elf: main.o
-	$(LD) -m elf_x86_64 \
-	-pie --script $(TOOLCHAIN)/link.x \
-	-L$(TOOLCHAIN)/lib \
-	$(TOOLCHAIN)/lib/crt1.o \
-	main.o $(LIBS) -o $@
+$(OBJ): source/main.cpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) -o $@ $<
 
-eboot.bin: installer.elf
-	$(BIN)/create-fself \
-	-in=installer.elf \
-	-out=installer.oelf \
-	-eboot=eboot.bin \
-	-paid=0x3800000000000011
+eboot.bin: $(OBJ)
+	$(LD) $(OBJ) -o $(BUILD)/installer.elf $(LDFLAGS)
+	$(BIN)/create-fself -in=$(BUILD)/installer.elf -out=$(BUILD)/installer.oelf --eboot "$@" --paid 0x3800000000000011
 
 sce_sys/param.sfo:
 	mkdir -p sce_sys
@@ -57,6 +59,6 @@ $(CONTENT_ID).pkg: pkg.gp4
 	$(BIN)/PkgTool.Core pkg_build $< .
 
 clean:
-	rm -f main.o installer.elf installer.oelf eboot.bin pkg.gp4 *.pkg sce_sys/param.sfo
+	rm -rf $(BUILD) eboot.bin pkg.gp4 *.pkg sce_sys/param.sfo
 
 .PHONY: all clean

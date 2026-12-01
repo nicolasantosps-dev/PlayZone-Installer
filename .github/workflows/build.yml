@@ -47,8 +47,8 @@ jobs:
           static const char* URL="https://playzonestore.pages.dev/test-8mb.bin";
           static const char* PART="/data/playzone/test-8mb.bin.part";
           static const char* DEST="/data/playzone/test-8mb.bin";
-          static const size_t EXPECTED=8388608;
-          static const uint32_t HASH=0xcf457977u;
+          static size_t EXPECTED=8388608;
+          static uint32_t HASH=0xcf457977u;
           static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
           static const char* state="idle";
           static size_t downloaded=0;
@@ -63,7 +63,7 @@ jobs:
            pool=sceNetPoolCreate("PlayZonePool",1024*1024,0); if(pool<0){err=pool;goto done;}
            ssl=sceSslInit(1024*1024); if(ssl<0){err=ssl;goto done;}
            http=sceHttpInit(pool,ssl,1024*1024); if(http<0){err=http;goto done;}
-           tmpl=sceHttpCreateTemplate(http,"PlayZone/0.4.2",1,0); if(tmpl<0){err=tmpl;goto done;}
+           tmpl=sceHttpCreateTemplate(http,"PlayZone/0.4.3",1,0); if(tmpl<0){err=tmpl;goto done;}
            sceHttpSetConnectTimeOut(tmpl,15000000);
            conn=sceHttpCreateConnectionWithURL(tmpl,URL,0); if(conn<0){err=conn;goto done;}
            req=sceHttpCreateRequestWithURL(conn,0,URL,0); if(req<0){err=req;goto done;}
@@ -103,9 +103,14 @@ jobs:
            if(n<=0||n>=(int)sizeof(out))return;int sent=0;while(sent<n){int r=sceNetSend(c,out+sent,n-sent,0);if(r<=0)break;sent+=r;}
           }
           static void handle(int c,const char* q){
-           if(!strncmp(q,"GET / ",6))reply(c,"200 OK","{\"status\":\"success\",\"name\":\"PlayZone Installer\",\"version\":\"0.4.2\"}");
-           else if(!strncmp(q,"POST /download ",15)){
+           if(!strncmp(q,"GET / ",6))reply(c,"200 OK","{\"status\":\"success\",\"name\":\"PlayZone Installer\",\"version\":\"0.4.3\"}");
+           else if(!strncmp(q,"POST /download ",15)||!strncmp(q,"POST /download?file=test.txt ",29)||!strncmp(q,"POST /download?file=test-8mb.bin ",33)){
             pthread_mutex_lock(&lock);if(!strcmp(state,"downloading")){pthread_mutex_unlock(&lock);reply(c,"409 Conflict","{\"status\":\"busy\"}");return;}
+            if(!strncmp(q,"POST /download?file=test.txt ",29)){
+             URL="https://playzonestore.pages.dev/test.txt"; PART="/data/playzone/test.txt.part"; DEST="/data/playzone/test.txt"; EXPECTED=42; HASH=0xbd98875du;
+            }else{
+             URL="https://playzonestore.pages.dev/test-8mb.bin"; PART="/data/playzone/test-8mb.bin.part"; DEST="/data/playzone/test-8mb.bin"; EXPECTED=8388608; HASH=0xcf457977u;
+            }
             state="downloading";downloaded=0;speed=0;errorCode=0;pthread_mutex_unlock(&lock);
             pthread_t t;int r=pthread_create(&t,NULL,worker,NULL);if(r){pthread_mutex_lock(&lock);state="error";errorCode=r;pthread_mutex_unlock(&lock);reply(c,"500 Internal Server Error","{\"status\":\"error\"}");return;}pthread_detach(t);reply(c,"200 OK","{\"status\":\"success\",\"download_started\":true}");
            }else if(!strncmp(q,"GET /progress ",14)){

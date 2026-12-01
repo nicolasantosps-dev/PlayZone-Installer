@@ -51,11 +51,129 @@ jobs:
           #include <orbis/Net.h>
           #include <orbis/Sysmodule.h>
 
+          static const char* downloadState = "idle";
+
           static void fail(const char* stage, int result)
           {
               printf("PlayZone: %s failed: %d\n", stage, result);
               fflush(stdout);
               while (1) sleep(1);
+          }
+
+          static void sendResponse(
+              int client,
+              const char* status,
+              const char* body
+          )
+          {
+              char response[2048];
+
+              int length = snprintf(
+                  response,
+                  sizeof(response),
+                  "HTTP/1.1 %s\r\n"
+                  "Content-Type: application/json\r\n"
+                  "Content-Length: %zu\r\n"
+                  "Connection: close\r\n\r\n%s",
+                  status,
+                  strlen(body),
+                  body
+              );
+
+              if (length <= 0 ||
+                  length >= (int)sizeof(response))
+                  return;
+
+              int sent = 0;
+
+              while (sent < length)
+              {
+                  int result = sceNetSend(
+                      client,
+                      response + sent,
+                      length - sent,
+                      0
+                  );
+
+                  if (result <= 0)
+                      break;
+
+                  sent += result;
+              }
+          }
+
+          static void handleRequest(
+              int client,
+              const char* request
+          )
+          {
+              if (strncmp(request, "GET / ", 6) == 0)
+              {
+                  sendResponse(
+                      client,
+                      "200 OK",
+                      "{\"status\":\"success\","
+                      "\"name\":\"PlayZone Installer\","
+                      "\"version\":\"0.4.0\"}"
+                  );
+              }
+              else if (
+                  strncmp(request, "POST /download ", 15) == 0
+              )
+              {
+                  downloadState = "test_received";
+
+                  sendResponse(
+                      client,
+                      "200 OK",
+                      "{\"status\":\"success\","
+                      "\"mode\":\"test\","
+                      "\"message\":\"Command received\","
+                      "\"download_started\":false}"
+                  );
+              }
+              else if (
+                  strncmp(request, "GET /progress ", 14) == 0
+              )
+              {
+                  char body[512];
+
+                  snprintf(
+                      body,
+                      sizeof(body),
+                      "{\"status\":\"success\","
+                      "\"state\":\"%s\","
+                      "\"progress\":0,"
+                      "\"downloaded\":0,"
+                      "\"total\":0,"
+                      "\"speed\":0}",
+                      downloadState
+                  );
+
+                  sendResponse(client, "200 OK", body);
+              }
+              else if (
+                  strncmp(request, "POST /cancel ", 13) == 0
+              )
+              {
+                  downloadState = "idle";
+
+                  sendResponse(
+                      client,
+                      "200 OK",
+                      "{\"status\":\"success\","
+                      "\"state\":\"idle\"}"
+                  );
+              }
+              else
+              {
+                  sendResponse(
+                      client,
+                      "404 Not Found",
+                      "{\"status\":\"error\","
+                      "\"message\":\"Unknown endpoint\"}"
+                  );
+              }
           }
 
           int main()
@@ -80,6 +198,7 @@ jobs:
                   fail("socket", server);
 
               struct sockaddr_in addr = {};
+
               addr.sin_len = sizeof(addr);
               addr.sin_family = AF_INET;
               addr.sin_port = sceNetHtons(12800);
@@ -99,7 +218,7 @@ jobs:
               if (result < 0)
                   fail("listen", result);
 
-              printf("PlayZone listening on port 12800\n");
+              printf("PlayZone v0.4.0 ready\n");
               fflush(stdout);
 
               while (1)
@@ -114,34 +233,30 @@ jobs:
                       continue;
                   }
 
-                  char buffer[2048] = {};
+                  char buffer[4096] = {};
+                  int used = 0;
 
-                  int received = sceNetRecv(
-                      client, buffer,
-                      sizeof(buffer) - 1, 0
-                  );
-
-                  if (received > 0)
+                  while (used < (int)sizeof(buffer) - 1)
                   {
-                      const char* body =
-                          "{\"status\":\"success\","
-                          "\"name\":\"PlayZone Installer\","
-                          "\"version\":\"0.3.0\"}";
-
-                      char response[1024];
-
-                      snprintf(response, sizeof(response),
-                          "HTTP/1.1 200 OK\r\n"
-                          "Content-Type: application/json\r\n"
-                          "Content-Length: %zu\r\n"
-                          "Connection: close\r\n\r\n%s",
-                          strlen(body), body);
-
-                      sceNetSend(
-                          client, response,
-                          strlen(response), 0
+                      int received = sceNetRecv(
+                          client,
+                          buffer + used,
+                          sizeof(buffer) - 1 - used,
+                          0
                       );
+
+                      if (received <= 0)
+                          break;
+
+                      used += received;
+                      buffer[used] = '\0';
+
+                      if (strstr(buffer, "\r\n\r\n"))
+                          break;
                   }
+
+                  if (used > 0)
+                      handleRequest(client, buffer);
 
                   sceNetSocketClose(client);
               }
@@ -161,3 +276,4 @@ jobs:
           name: PlayZone-Installer-PKG
           path: toolchain/**/*.pkg
           if-no-files-found: error
+          

@@ -1,4 +1,4 @@
-name: Build PlayZone Installer
+name: Test OpenOrbis Hello World
 
 on:
   push:
@@ -23,17 +23,28 @@ jobs:
           mkdir -p toolchain
           tar -xzf toolchain.tar.gz -C toolchain
 
-      - name: Build PKG
+      - name: Build official Hello World
         run: |
           FSELF=$(find "$PWD/toolchain" -name create-fself -type f | head -n 1)
           test -n "$FSELF"
           export OO_PS4_TOOLCHAIN=$(dirname "$(dirname "$(dirname "$FSELF")")")
           chmod +x "$OO_PS4_TOOLCHAIN"/bin/linux/*
+
+          cd "$OO_PS4_TOOLCHAIN/samples/hello_world"
+
+          echo "Checking official sample files"
+          find sce_sys sce_module -type f
+
+          test -f sce_sys/about/right.sprx
+          test -f sce_sys/icon0.png
+          test -f sce_module/libc.prx
+          test -f sce_module/libSceFios2.prx
+
           make
 
-      - name: Upload PKG
+      - name: Upload Hello World PKG
         uses: actions/upload-artifact@v4
         with:
-          name: PlayZone-Installer-PKG
-          path: "*.pkg"
+          name: OpenOrbis-HelloWorld-Test
+          path: toolchain/**/*.pkg
           if-no-files-found: error

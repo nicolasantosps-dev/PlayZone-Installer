@@ -77,7 +77,13 @@ jobs:
           static void* worker(void*){
            int pool=-1,ssl=-1,http=-1,tmpl=-1,conn=-1,req=-1,code=0,r=0,err=0;
            size_t bytes=0,total=0; uint32_t hash=2166136261u; FILE* f=NULL;
-           unsigned char buf[16384]; double start=now();
+           unsigned char buf[16384]; double start=now(); size_t offset=0; int attempts=0; bool retryable=false; struct stat st={}; char range[80];
+           mkdir("/data/playzone",0777);
+           retry:
+           pool=ssl=http=tmpl=conn=req=-1; code=r=err=0; total=0; f=NULL; retryable=true;
+           offset=0; if(stat(PART,&st)==0 && st.st_size>0 && (uint64_t)st.st_size<=EXPECTED)offset=(size_t)st.st_size;
+           bytes=offset; pthread_mutex_lock(&lock); downloaded=bytes; speed=0; bool stop=cancelled; pthread_mutex_unlock(&lock); if(stop){err=-109;goto done;}
+           if(bytes==EXPECTED){retryable=false;goto done;}
            sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_HTTP);
            pool=sceNetPoolCreate("PlayZonePool",1024*1024,0); if(pool<0){err=pool;goto done;}
            ssl=sceSslInit(1024*1024); if(ssl<0){err=ssl;goto done;}
@@ -86,22 +92,23 @@ jobs:
            sceHttpSetConnectTimeOut(tmpl,15000000);
            conn=sceHttpCreateConnectionWithURL(tmpl,URL,0); if(conn<0){err=conn;goto done;}
            req=sceHttpCreateRequestWithURL(conn,0,URL,0); if(req<0){err=req;goto done;}
+           if(offset){snprintf(range,sizeof(range),"bytes=%zu-",offset);r=sceHttpAddRequestHeader(req,"Range",range,0);if(r<0){err=r;goto done;}}
            r=sceHttpSendRequest(req,NULL,0); if(r<0){err=r;goto done;}
-           r=sceHttpGetStatusCode(req,&code); if(r<0||code!=200){err=r<0?r:(code?code:-10);goto done;}
+           r=sceHttpGetStatusCode(req,&code); if(r<0||code!=(offset?206:200)){err=r<0?r:(code?code:-10);goto done;}
            sceHttpGetResponseContentLength(req,&r,&total);
-           if(total && total!=EXPECTED){err=-106;goto done;}
-           mkdir("/data/playzone",0777); f=fopen(PART,"wb"); if(!f){err=-100;goto done;}
+           if((offset && total!=EXPECTED-offset)||(!offset && total && total!=EXPECTED)){err=-106;goto done;}
+           mkdir("/data/playzone",0777); f=fopen(PART,offset?"ab":"wb"); if(!f){retryable=false;err=-100;goto done;}
            start=now();
            while(1){
             while(1){pthread_mutex_lock(&lock);bool stop=cancelled,hold=paused;pthread_mutex_unlock(&lock);if(stop){err=-109;break;}if(!hold)break;usleep(100000);} if(err)break;
             r=sceHttpReadData(req,buf,sizeof(buf)); if(r<0){err=r;break;} if(!r)break;
-            if((size_t)r>EXPECTED-bytes){err=-101;break;}
-            if(fwrite(buf,1,r,f)!=(size_t)r){err=-102;break;}
+            if((size_t)r>EXPECTED-bytes){retryable=false;err=-101;break;}
+            if(fwrite(buf,1,r,f)!=(size_t)r){retryable=false;err=-102;break;}
             bytes+=r; double elapsed=now()-start;
-            pthread_mutex_lock(&lock); downloaded=bytes; speed=elapsed>0?bytes/elapsed:0; pthread_mutex_unlock(&lock);
+            pthread_mutex_lock(&lock); downloaded=bytes; speed=elapsed>0?(bytes-offset)/elapsed:0; pthread_mutex_unlock(&lock);
            }
            done:
-           if(f && fclose(f)!=0 && !err)err=-103;
+           if(f && fclose(f)!=0){retryable=false;if(!err)err=-103;} f=NULL;
            if(req>=0)sceHttpDeleteRequest(req);
            if(conn>=0)sceHttpDeleteConnection(conn);
            if(tmpl>=0)sceHttpDeleteTemplate(tmpl);
@@ -109,6 +116,11 @@ jobs:
            if(ssl>=0)sceSslTerm();
            if(pool>=0)sceNetPoolDestroy(pool);
            if(!err && bytes!=EXPECTED)err=-104;
+           if(err && retryable && err!=-109 && attempts<12){
+            attempts++; pthread_mutex_lock(&lock); speed=0; pthread_mutex_unlock(&lock);
+            for(int wait=0;wait<50;wait++){pthread_mutex_lock(&lock);bool stop=cancelled,hold=paused;pthread_mutex_unlock(&lock);if(stop){err=-109;break;}if(hold)wait--;usleep(100000);}
+            if(err!=-109)goto retry;
+           }
            if(!err){
             f=fopen(PART,"rb"); if(!f)err=-107;
             else {size_t n=0,checked=0; while((n=fread(buf,1,sizeof(buf),f))>0){checked+=n;for(size_t i=0;i<n;i++)hash=(hash^buf[i])*16777619u;} if(ferror(f)||checked!=EXPECTED||hash!=HASH)err=-108; fclose(f);}
@@ -116,7 +128,7 @@ jobs:
            pthread_mutex_lock(&lock);
            if(cancelled)err=-109;
            if(!err && rename(PART,DEST)!=0)err=-105;
-           if(err)unlink(PART);
+           if(err==-109 || err==-108 || err==-101)unlink(PART);
            state=err==-109?"cancelled":(err?"error":"completed");errorCode=err;active=0;paused=false;cancelled=false;
            if(count){int id=queue[0];for(int i=1;i<count;i++)queue[i-1]=queue[i];count--;selectFile(id);launch();}
            pthread_mutex_unlock(&lock);

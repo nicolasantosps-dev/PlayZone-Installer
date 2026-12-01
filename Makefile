@@ -38,8 +38,13 @@ eboot.bin: $(OBJ)
 	$(LD) $(OBJ) -o $(BUILD)/installer.elf $(LDFLAGS)
 	$(BIN)/create-fself -in=$(BUILD)/installer.elf -out=$(BUILD)/installer.oelf --eboot "$@" --paid 0x3800000000000011
 
-sce_sys/param.sfo:
+sce_sys:
 	mkdir -p sce_sys
+
+sce_sys/icon0.png: icon0.png | sce_sys
+	cp $< $@
+
+sce_sys/param.sfo: | sce_sys
 	$(BIN)/PkgTool.Core sfo_new $@
 	$(BIN)/PkgTool.Core sfo_setentry $@ APP_TYPE --type Integer --maxsize 4 --value 1
 	$(BIN)/PkgTool.Core sfo_setentry $@ APP_VER --type Utf8 --maxsize 8 --value '$(VERSION)'
@@ -52,13 +57,13 @@ sce_sys/param.sfo:
 	$(BIN)/PkgTool.Core sfo_setentry $@ DOWNLOAD_DATA_SIZE --type Integer --maxsize 4 --value 0
 	$(BIN)/PkgTool.Core sfo_setentry $@ SYSTEM_VER --type Integer --maxsize 4 --value 0
 
-pkg.gp4: eboot.bin sce_sys/param.sfo
+pkg.gp4: eboot.bin sce_sys/param.sfo sce_sys/icon0.png
 	$(BIN)/create-gp4 -out $@ --content-id=$(CONTENT_ID) --files "$^"
 
 $(CONTENT_ID).pkg: pkg.gp4
 	$(BIN)/PkgTool.Core pkg_build $< .
 
 clean:
-	rm -rf $(BUILD) eboot.bin pkg.gp4 *.pkg sce_sys/param.sfo
+	rm -rf $(BUILD) eboot.bin pkg.gp4 *.pkg sce_sys/param.sfo sce_sys/icon0.png
 
 .PHONY: all clean
